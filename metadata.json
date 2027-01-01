@@ -1,0 +1,6 @@
+{
+  "name": "LiteKeys",
+  "description": "A fast, lightweight native Android QWERTY keyboard with Dark, Light, Ocean, and Purple themes and local customization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

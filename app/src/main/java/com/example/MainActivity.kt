@@ -1,6 +1,7 @@
 package com.example
 
 import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
@@ -16,6 +17,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.LiteKeysScreen
 import com.example.ui.LiteKeysViewModel
 import com.example.ui.theme.LiteKeysTheme
+import com.example.update.UpdateChecker
 
 class MainActivity : ComponentActivity() {
 
@@ -64,6 +66,8 @@ class MainActivity : ComponentActivity() {
           onSandboxMoveCursor = viewModel::sandboxMoveCursor,
           onSandboxClear = viewModel::sandboxClear,
           getSandboxTextBeforeCursor = viewModel::sandboxTextBeforeCursor,
+          onCheckForUpdates = viewModel::checkForUpdates,
+          onOpenReleaseUrl = ::openGithubReleaseUrl,
         )
       }
     }
@@ -84,5 +88,19 @@ class MainActivity : ComponentActivity() {
   private fun showInputMethodPicker() {
     val imm = getSystemService(INPUT_METHOD_SERVICE) as? InputMethodManager ?: return
     imm.showInputMethodPicker()
+  }
+
+  private fun openGithubReleaseUrl(rawUrl: String) {
+    val fallback = UpdateChecker.allReleasesPageUrl(BuildConfig.GITHUB_REPO)
+    val safeUrl = UpdateChecker.validateGithubUrl(rawUrl, fallback)
+    if (!safeUrl.startsWith("https://github.com")) return
+    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(safeUrl)).apply {
+      addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    try {
+      startActivity(intent)
+    } catch (_: RuntimeException) {
+      // No browser app installed to handle the link.
+    }
   }
 }

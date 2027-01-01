@@ -6,16 +6,21 @@ import android.content.Context
 import android.provider.Settings
 import android.view.inputmethod.InputMethodManager
 import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.BuildConfig
 import com.example.data.SettingsRepository
 import com.example.ime.LiteKeysImeService
 import com.example.model.KeyCornerPreset
 import com.example.model.KeyboardHeightPreset
 import com.example.model.KeyboardSettings
 import com.example.model.KeyboardThemeId
+import com.example.update.UpdateCheckState
+import com.example.update.UpdateChecker
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 
 data class ImeStatus(
   val isEnabled: Boolean = false,
@@ -31,6 +36,10 @@ data class LiteKeysUiState(
   val settings: KeyboardSettings = KeyboardSettings(),
   val imeStatus: ImeStatus = ImeStatus(),
   val sandbox: SandboxState = SandboxState(),
+  val versionName: String = BuildConfig.VERSION_NAME,
+  val versionCode: Int = BuildConfig.VERSION_CODE,
+  val githubRepo: String = BuildConfig.GITHUB_REPO,
+  val updateState: UpdateCheckState = UpdateCheckState.Idle,
 )
 
 class LiteKeysViewModel(application: Application) : AndroidViewModel(application) {
@@ -138,6 +147,18 @@ class LiteKeysViewModel(application: Application) : AndroidViewModel(application
   fun sandboxTextBeforeCursor(): CharSequence {
     val sb = _uiState.value.sandbox
     return sb.text.substring(0, sb.cursor.coerceIn(0, sb.text.length))
+  }
+
+  fun checkForUpdates() {
+    if (_uiState.value.updateState is UpdateCheckState.Checking) return
+    _uiState.update { it.copy(updateState = UpdateCheckState.Checking) }
+    viewModelScope.launch {
+      val result = UpdateChecker.checkLatestRelease(
+        repo = _uiState.value.githubRepo,
+        currentVersionName = _uiState.value.versionName,
+      )
+      _uiState.update { it.copy(updateState = result) }
+    }
   }
 
   override fun onCleared() {

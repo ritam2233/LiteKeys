@@ -32,10 +32,12 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
@@ -59,6 +61,8 @@ import com.example.model.KeyboardThemeId
 import com.example.ui.components.LiveKeyboardPreview
 import com.example.ui.components.ThemeSwatchCard
 import com.example.ui.theme.LocalLiteKeysColors
+import com.example.update.ReleaseInfo
+import com.example.update.UpdateCheckState
 
 @Composable
 fun LiteKeysScreen(
@@ -80,6 +84,8 @@ fun LiteKeysScreen(
   onSandboxMoveCursor: (Int) -> Unit,
   onSandboxClear: () -> Unit,
   getSandboxTextBeforeCursor: () -> CharSequence,
+  onCheckForUpdates: () -> Unit,
+  onOpenReleaseUrl: (String) -> Unit,
 ) {
   val colors = LocalLiteKeysColors.current
   val settings = uiState.settings
@@ -209,6 +215,17 @@ fun LiteKeysScreen(
               testTag = "toggle_sound",
             )
           }
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+          SectionLabel(text = stringResource(R.string.section_about))
+          AboutUpdatesCard(
+            versionName = uiState.versionName,
+            versionCode = uiState.versionCode,
+            updateState = uiState.updateState,
+            onCheckForUpdates = onCheckForUpdates,
+            onOpenReleaseUrl = onOpenReleaseUrl,
+          )
         }
 
         PrivacyFooter()
@@ -687,6 +704,246 @@ private fun <T> SegmentedSettingRow(
         }
       }
     }
+  }
+}
+
+@Composable
+private fun AboutUpdatesCard(
+  versionName: String,
+  versionCode: Int,
+  updateState: UpdateCheckState,
+  onCheckForUpdates: () -> Unit,
+  onOpenReleaseUrl: (String) -> Unit,
+) {
+  val colors = LocalLiteKeysColors.current
+  val shape = RoundedCornerShape(18.dp)
+
+  val latestRelease: ReleaseInfo? = when (updateState) {
+    is UpdateCheckState.UpdateAvailable -> updateState.latest
+    is UpdateCheckState.UpToDate -> updateState.latest
+    else -> null
+  }
+
+  val statusText = when (updateState) {
+    is UpdateCheckState.Idle -> stringResource(R.string.about_not_checked)
+    is UpdateCheckState.Checking -> stringResource(R.string.about_checking)
+    is UpdateCheckState.UpdateAvailable -> "v${updateState.latest.versionName}"
+    is UpdateCheckState.UpToDate -> "v${updateState.latest.versionName}"
+    is UpdateCheckState.Unconfigured -> stringResource(R.string.about_not_checked)
+    is UpdateCheckState.NoReleasesYet -> stringResource(R.string.about_not_checked)
+    is UpdateCheckState.Error -> stringResource(R.string.about_not_checked)
+  }
+
+  val releaseUrlToOpen: String? = when (updateState) {
+    is UpdateCheckState.UpdateAvailable -> updateState.latest.htmlUrl
+    is UpdateCheckState.UpToDate -> updateState.latest.htmlUrl
+    is UpdateCheckState.NoReleasesYet -> updateState.releasesUrl
+    is UpdateCheckState.Error -> updateState.fallbackUrl
+    else -> null
+  }
+
+  Column(
+    modifier = Modifier
+      .fillMaxWidth()
+      .clip(shape)
+      .background(colors.appSurfaceElevated)
+      .border(1.dp, colors.appOutline, shape)
+      .padding(16.dp),
+    verticalArrangement = Arrangement.spacedBy(12.dp),
+  ) {
+    // Installed version & Latest release rows
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.SpaceBetween,
+      verticalAlignment = Alignment.CenterVertically,
+    ) {
+      Column {
+        Text(
+          text = stringResource(R.string.about_installed_version),
+          style = MaterialTheme.typography.bodyMedium,
+          color = colors.textMuted,
+        )
+        Text(
+          text = "v$versionName (Build $versionCode)",
+          style = MaterialTheme.typography.titleMedium,
+          color = colors.textPrimary,
+          modifier = Modifier.testTag("about_installed_version"),
+        )
+      }
+
+      Column(horizontalAlignment = Alignment.End) {
+        Text(
+          text = stringResource(R.string.about_latest_version),
+          style = MaterialTheme.typography.bodyMedium,
+          color = colors.textMuted,
+        )
+        Text(
+          text = statusText,
+          style = MaterialTheme.typography.titleMedium,
+          color = when (updateState) {
+            is UpdateCheckState.UpdateAvailable -> colors.accent
+            is UpdateCheckState.UpToDate -> colors.statusSuccess
+            else -> colors.textPrimary
+          },
+          modifier = Modifier.testTag("about_latest_version"),
+        )
+      }
+    }
+
+    // Status pill / feedback message
+    when (updateState) {
+      is UpdateCheckState.UpdateAvailable -> {
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.accent.copy(alpha = 0.14f))
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Text(
+            text = stringResource(R.string.about_update_available),
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.accent,
+          )
+          if (updateState.latest.isPrerelease) {
+            Text(
+              text = stringResource(R.string.about_prerelease_badge),
+              style = MaterialTheme.typography.labelSmall,
+              color = colors.textMuted,
+            )
+          }
+        }
+      }
+
+      is UpdateCheckState.UpToDate -> {
+        Row(
+          modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(colors.statusSuccessContainer)
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+          Icon(
+            imageVector = Icons.Filled.Check,
+            contentDescription = null,
+            tint = colors.statusSuccess,
+            modifier = Modifier.size(14.dp),
+          )
+          Text(
+            text = stringResource(R.string.about_up_to_date),
+            style = MaterialTheme.typography.labelLarge,
+            color = colors.statusSuccess,
+          )
+        }
+      }
+
+      is UpdateCheckState.Unconfigured -> {
+        Text(
+          text = stringResource(R.string.about_unconfigured),
+          style = MaterialTheme.typography.bodyMedium,
+          color = colors.textMuted,
+        )
+      }
+
+      is UpdateCheckState.NoReleasesYet -> {
+        Text(
+          text = stringResource(R.string.about_no_releases),
+          style = MaterialTheme.typography.bodyMedium,
+          color = colors.textMuted,
+        )
+      }
+
+      is UpdateCheckState.Error -> {
+        Text(
+          text = updateState.message,
+          style = MaterialTheme.typography.bodyMedium,
+          color = colors.textMuted,
+        )
+      }
+
+      else -> Unit
+    }
+
+    // Release notes box when available
+    if (latestRelease != null) {
+      Column(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(12.dp))
+          .background(colors.appSurface)
+          .border(1.dp, colors.appOutline, RoundedCornerShape(12.dp))
+          .padding(12.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+      ) {
+        Text(
+          text = buildString {
+            append(stringResource(R.string.about_release_notes))
+            if (latestRelease.publishedAt.isNotEmpty()) {
+              append(" · ${latestRelease.publishedAt}")
+            }
+          },
+          style = MaterialTheme.typography.labelLarge,
+          color = colors.textPrimary,
+        )
+        Text(
+          text = latestRelease.releaseNotes,
+          style = MaterialTheme.typography.bodyMedium,
+          color = colors.textMuted,
+          modifier = Modifier.testTag("about_release_notes"),
+        )
+      }
+    }
+
+    // Action buttons: Check for Updates & Open Release Page
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+      Button(
+        onClick = onCheckForUpdates,
+        enabled = updateState !is UpdateCheckState.Checking,
+        modifier = Modifier
+          .weight(1f)
+          .heightIn(min = 48.dp)
+          .testTag("check_updates_button"),
+        colors = ButtonDefaults.buttonColors(
+          containerColor = colors.accent,
+          contentColor = colors.onAccent,
+        ),
+      ) {
+        if (updateState is UpdateCheckState.Checking) {
+          CircularProgressIndicator(
+            modifier = Modifier.size(16.dp),
+            strokeWidth = 2.dp,
+            color = colors.onAccent,
+          )
+          Spacer(modifier = Modifier.width(8.dp))
+          Text(text = stringResource(R.string.about_checking))
+        } else {
+          Text(text = stringResource(R.string.about_check_updates))
+        }
+      }
+
+      if (releaseUrlToOpen != null) {
+        OutlinedButton(
+          onClick = { onOpenReleaseUrl(releaseUrlToOpen) },
+          modifier = Modifier
+            .weight(1f)
+            .heightIn(min = 48.dp)
+            .testTag("open_release_button"),
+        ) {
+          Text(text = stringResource(R.string.about_open_release))
+        }
+      }
+    }
+
+    Text(
+      text = stringResource(R.string.about_manual_notice),
+      style = MaterialTheme.typography.labelSmall,
+      color = colors.textMuted,
+    )
   }
 }
 

@@ -1,4 +1,5 @@
 import com.google.gms.googleservices.GoogleServicesPlugin.MissingGoogleServicesStrategy
+import java.util.Properties
 
 plugins {
   alias(libs.plugins.android.application)
@@ -8,6 +9,25 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+val versionPropsFile = rootProject.file("version.properties")
+val versionProps = Properties()
+if (versionPropsFile.exists()) {
+  versionPropsFile.inputStream().use { versionProps.load(it) }
+}
+val configuredVersionName = providers.gradleProperty("overrideVersionName").orNull
+  ?.trim()?.takeIf { it.isNotEmpty() }
+  ?: versionProps.getProperty("versionName")?.trim()?.takeIf { it.isNotEmpty() }
+  ?: "1.0.0"
+val configuredVersionCode = providers.gradleProperty("overrideVersionCode").orNull
+  ?.trim()?.toIntOrNull()
+  ?: versionProps.getProperty("versionCode")?.trim()?.toIntOrNull()
+  ?: 1
+val configuredGithubRepo = providers.gradleProperty("overrideGithubRepo").orNull
+  ?.trim()?.takeIf { it.isNotEmpty() }
+  ?: versionProps.getProperty("githubRepo")?.trim()?.takeIf { it.isNotEmpty() }
+  ?: ""
+val escapedGithubRepo = configuredGithubRepo.replace("\\", "").replace("\"", "")
+
 android {
   namespace = "com.example"
   compileSdk { version = release(37) { minorApiLevel = 0 } }
@@ -16,8 +36,9 @@ android {
     applicationId = "com.aistudio.litekeys.qwrtvk"
     minSdk = 24
     targetSdk = 37
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = configuredVersionCode
+    versionName = configuredVersionName
+    buildConfigField("String", "GITHUB_REPO", "\"$escapedGithubRepo\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

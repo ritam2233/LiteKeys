@@ -1,0 +1,306 @@
+name: LiteKeys Android Build & Release
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+
+jobs:
+  build-and-release:
+    name: Build, Test & Publish APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out source code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Java JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Configure Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
+          # Attempt to install API 37 platform if available on the configured SDK channel.
+          sdkmanager "platforms;android-37" || echo "Note: platforms;android-37 not listed in current channel; Gradle will use available platform config."
+
+      - name: Set up Gradle with caching
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Make Gradle wrapper executable
+        run: chmod +x ./gradlew
+
+      - name: Resolve and validate version
+        id: version
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          if [ ! -f version.properties ]; then
+            echo "::error::version.properties is missing in repository root."
+            exit 1
+          fi
+
+          FILE_VERSION_NAME="$(grep -E '^versionName=' version.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')"
+          FILE_VERSION_CODE="$(grep -E '^versionCode=' version.properties | head -n1 | cut -d'=' -f2- | tr -d '[:space:]')"
+
+          if [ -z "$FILE_VERSION_NAME" ] || [ -z "$FILE_VERSION_CODE" ]; then
+            echo "::error::versionName or versionCode is missing in version.properties."
+            exit 1
+          fi
+
+          if ! printf '%s' "$FILE_VERSION_CODE" | grep -Eq '^[0-9]+$'; then
+            echo "::error::versionCode must be a positive integer. Found: $FILE_VERSION_CODE"
+            exit 1
+          fi
+
+          IS_RELEASE_TAG="false"
+          VERSION_NAME="$FILE_VERSION_NAME"
+          VERSION_CODE="$FILE_VERSION_CODE"
+
+          TAG_COUNT="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | wc -l | tr -d '[:space:]')"
+
+          if [ "$REF_TYPE" = "tag" ]; then
+            if ! printf '%s' "$REF_NAME" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+$'; then
+              echo "::error::Tag '$REF_NAME' must follow semantic versioning (e.g. v1.0.0, v1.0.1, v1.1.0, v2.0.0)."
+              exit 1
+            fi
+            IS_RELEASE_TAG="true"
+            TAG_VERSION="${REF_NAME#v}"
+
+            if [ "$TAG_VERSION" != "$FILE_VERSION_NAME" ]; then
+              echo "::warning::Tag version ($TAG_VERSION) differs from version.properties ($FILE_VERSION_NAME). Using tag version and incrementing versionCode."
+              VERSION_NAME="$TAG_VERSION"
+              NEXT_CODE=$((FILE_VERSION_CODE + 1))
+              if [ "$TAG_COUNT" -gt "$NEXT_CODE" ]; then
+                VERSION_CODE="$TAG_COUNT"
+              else
+                VERSION_CODE="$NEXT_CODE"
+              fi
+            elif [ "$TAG_COUNT" -gt "$VERSION_CODE" ]; then
+              echo "::warning::Preventing versionCode reuse: bumping versionCode from $VERSION_CODE to $TAG_COUNT."
+              VERSION_CODE="$TAG_COUNT"
+            fi
+          fi
+
+          echo "is_release_tag=$IS_RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          echo "version_name=$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$VERSION_CODE" >> "$GITHUB_OUTPUT"
+          echo "tag_name=v$VERSION_NAME" >> "$GITHUB_OUTPUT"
+          echo "Resolved LiteKeys v$VERSION_NAME (versionCode=$VERSION_CODE, releaseTag=$IS_RELEASE_TAG)"
+
+      - name: Run unit and Robolectric tests
+        env:
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          REPO_SLUG: ${{ github.repository }}
+        run: |
+          ./gradlew :app:testDebugUnitTest --stacktrace \
+            -PoverrideVersionName="$VERSION_NAME" \
+            -PoverrideVersionCode="$VERSION_CODE" \
+            -PoverrideGithubRepo="$REPO_SLUG"
+
+      - name: Build Android APK
+        id: build
+        env:
+          IS_RELEASE_TAG: ${{ steps.version.outputs.is_release_tag }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          REPO_SLUG: ${{ github.repository }}
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+
+          HAS_SIGNING="false"
+          if [ -n "${KEYSTORE_BASE64:-}" ] && [ -n "${STORE_PASSWORD:-}" ] && [ -n "${KEY_PASSWORD:-}" ]; then
+            HAS_SIGNING="true"
+          fi
+
+          if [ "$IS_RELEASE_TAG" = "true" ] && [ "$HAS_SIGNING" = "true" ]; then
+            echo "Building signed production release APK..."
+            KEYSTORE_FILE="$GITHUB_WORKSPACE/my-upload-key.jks"
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_FILE"
+            export KEYSTORE_PATH="$KEYSTORE_FILE"
+
+            ./gradlew :app:assembleRelease --stacktrace \
+              -PoverrideVersionName="$VERSION_NAME" \
+              -PoverrideVersionCode="$VERSION_CODE" \
+              -PoverrideGithubRepo="$REPO_SLUG"
+
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+            if [ ! -f "$SRC_APK" ]; then
+              echo "::error::Expected signed release APK not found at $SRC_APK"
+              exit 1
+            fi
+
+            APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner 2>/dev/null | sort -V | tail -n1 || true)"
+            if [ -n "$APKSIGNER" ]; then
+              "$APKSIGNER" verify --verbose "$SRC_APK"
+            fi
+
+            APK_NAME="LiteKeys-v${VERSION_NAME}-release-signed.apk"
+            cp "$SRC_APK" "dist/$APK_NAME"
+            IS_SIGNED="true"
+            BUILD_LABEL="Signed Production Release"
+          else
+            if [ "$IS_RELEASE_TAG" = "true" ]; then
+              echo "::warning::Signing secrets are not configured. Building an explicitly labeled UNSIGNED PREVIEW APK (prerelease) instead of a signed production release."
+            fi
+
+            if [ ! -f debug.keystore ]; then
+              echo "Generating ephemeral CI debug keystore (never committed)..."
+              keytool -genkeypair -v \
+                -keystore debug.keystore \
+                -storepass android \
+                -alias androiddebugkey \
+                -keypass android \
+                -keyalg RSA -keysize 2048 -validity 10000 \
+                -dname "CN=LiteKeys CI Preview,O=LiteKeys,C=US"
+            fi
+
+            ./gradlew :app:assembleDebug --stacktrace \
+              -PoverrideVersionName="$VERSION_NAME" \
+              -PoverrideVersionCode="$VERSION_CODE" \
+              -PoverrideGithubRepo="$REPO_SLUG"
+
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+            if [ ! -f "$SRC_APK" ]; then
+              echo "::error::Expected APK not found at $SRC_APK"
+              exit 1
+            fi
+
+            APK_NAME="LiteKeys-v${VERSION_NAME}-unsigned-preview.apk"
+            cp "$SRC_APK" "dist/$APK_NAME"
+            IS_SIGNED="false"
+            BUILD_LABEL="Unsigned Preview Build (NOT production-signed)"
+          fi
+
+          APK_PATH="dist/$APK_NAME"
+          if [ ! -s "$APK_PATH" ]; then
+            echo "::error::Built APK is missing or empty: $APK_PATH"
+            exit 1
+          fi
+
+          APK_SIZE="$(du -h "$APK_PATH" | cut -f1)"
+          SHA256="$(sha256sum "$APK_PATH" | awk '{print $1}')"
+          echo "$SHA256  $APK_NAME" > "dist/${APK_NAME}.sha256"
+
+          echo "apk_name=$APK_NAME" >> "$GITHUB_OUTPUT"
+          echo "apk_path=$APK_PATH" >> "$GITHUB_OUTPUT"
+          echo "sha256_path=dist/${APK_NAME}.sha256" >> "$GITHUB_OUTPUT"
+          echo "apk_size=$APK_SIZE" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "is_signed=$IS_SIGNED" >> "$GITHUB_OUTPUT"
+          echo "build_label=$BUILD_LABEL" >> "$GITHUB_OUTPUT"
+
+      - name: Clean up signing files from runner
+        if: always()
+        run: |
+          rm -f "$GITHUB_WORKSPACE/my-upload-key.jks" "$GITHUB_WORKSPACE/debug.keystore"
+
+      - name: Upload APK build artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: LiteKeys-v${{ steps.version.outputs.version_name }}-b${{ steps.version.outputs.version_code }}-${{ steps.build.outputs.is_signed == 'true' && 'signed' || 'preview' }}
+          path: |
+            ${{ steps.build.outputs.apk_path }}
+            ${{ steps.build.outputs.sha256_path }}
+          retention-days: 30
+          if-no-files-found: error
+
+      - name: Generate release notes and download links
+        id: notes
+        env:
+          REPO_SLUG: ${{ github.repository }}
+          VERSION_NAME: ${{ steps.version.outputs.version_name }}
+          VERSION_CODE: ${{ steps.version.outputs.version_code }}
+          TAG_NAME: ${{ steps.version.outputs.tag_name }}
+          APK_NAME: ${{ steps.build.outputs.apk_name }}
+          APK_SIZE: ${{ steps.build.outputs.apk_size }}
+          SHA256: ${{ steps.build.outputs.sha256 }}
+          IS_SIGNED: ${{ steps.build.outputs.is_signed }}
+          BUILD_LABEL: ${{ steps.build.outputs.build_label }}
+        run: |
+          set -euo pipefail
+          PREV_TAG="$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | grep -Fxv "$TAG_NAME" | head -n1 || true)"
+          if [ -n "$PREV_TAG" ]; then
+            CHANGES="$(git log "${PREV_TAG}..HEAD" --pretty=format:'- %s (%h)' --no-merges || true)"
+          else
+            CHANGES="$(git log -n 15 --pretty=format:'- %s (%h)' --no-merges || true)"
+          fi
+          if [ -z "$CHANGES" ]; then
+            CHANGES="- Routine build and maintenance updates."
+          fi
+
+          LATEST_PAGE="https://github.com/${REPO_SLUG}/releases/latest"
+          VERSION_PAGE="https://github.com/${REPO_SLUG}/releases/tag/${TAG_NAME}"
+          DIRECT_APK_URL="https://github.com/${REPO_SLUG}/releases/download/${TAG_NAME}/${APK_NAME}"
+          LATEST_APK_URL="https://github.com/${REPO_SLUG}/releases/latest/download/${APK_NAME}"
+
+          {
+            echo "## LiteKeys v${VERSION_NAME} (Build ${VERSION_CODE})"
+            echo ""
+            if [ "$IS_SIGNED" = "true" ]; then
+              echo "**Status:** Signed Production Release"
+            else
+              echo "> **Warning — Preview Build Only:** This APK is **NOT** signed with a production release keystore. It is published as a prerelease for testing. Configure signing secrets in GitHub Settings to publish signed production releases."
+            fi
+            echo ""
+            echo "### Downloads"
+            echo "- **Latest Release Page:** ${LATEST_PAGE}"
+            echo "- **This Version Page:** ${VERSION_PAGE}"
+            echo "- **Version-Specific Direct APK:** ${DIRECT_APK_URL}"
+            if [ "$IS_SIGNED" = "true" ]; then
+              echo "- **Permanent Latest APK Link:** ${LATEST_APK_URL}"
+            fi
+            echo ""
+            echo "### Package Details"
+            echo "- **File:** \`${APK_NAME}\`"
+            echo "- **Size:** ${APK_SIZE}"
+            echo "- **SHA-256:** \`${SHA256}\`"
+            echo "- **Signing:** ${BUILD_LABEL}"
+            echo ""
+            echo "### What's Changed"
+            echo "$CHANGES"
+            echo ""
+            echo "_Download and install manually on your Android device. LiteKeys never silently downloads or installs updates._"
+          } > release-notes-generated.md
+
+          cat release-notes-generated.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publish GitHub Release
+        if: steps.version.outputs.is_release_tag == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag_name }}
+          name: ${{ steps.build.outputs.is_signed == 'true' && format('LiteKeys v{0}', steps.version.outputs.version_name) || format('LiteKeys v{0} (Preview — Unsigned)', steps.version.outputs.version_name) }}
+          body_path: release-notes-generated.md
+          prerelease: ${{ steps.build.outputs.is_signed != 'true' }}
+          make_latest: ${{ steps.build.outputs.is_signed == 'true' && 'true' || 'false' }}
+          files: |
+            ${{ steps.build.outputs.apk_path }}
+            ${{ steps.build.outputs.sha256_path }}
